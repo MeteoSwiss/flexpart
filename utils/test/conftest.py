@@ -19,7 +19,15 @@ WORKDIR: Path = Path(os.path.realpath(__file__)).parent
 _CONTROL_FILE_DIRS = ("options", "options.meteoswiss", "templates")
 # The spack environment the image builds Flexpart with, and what that build reads from the checkout.
 _SPACK_ENV = "spack_env"
-_BUILD_INPUTS = ("src", "options", "options.meteoswiss", "templates", "pathnames", "spack_repo", f"{_SPACK_ENV}/spack.yaml")
+_BUILD_INPUTS = (
+    "src",
+    "options",
+    "options.meteoswiss",
+    "templates",
+    "pathnames",
+    "spack_repo",
+    f"{_SPACK_ENV}/spack.yaml",
+)
 # Install root of the image build (Dockerfile) that fills the build cache (test/spack/mirrors.yaml).
 _BUILD_CACHE_ROOT = "/opt/spack-root"
 
@@ -253,9 +261,12 @@ def _build_flexpart(pytestconfig, source_root: Path) -> Path:
 
     spack_cmd = [
         spack,
-        "-C", str(WORKDIR / "spack"),
-        "-c", f"config:install_tree:root:{install_root}",
-        "-e", str(build / _SPACK_ENV),
+        "-C",
+        str(WORKDIR / "spack"),
+        "-c",
+        f"config:install_tree:root:{install_root}",
+        "-e",
+        str(build / _SPACK_ENV),
     ]
     capture = pytestconfig.pluginmanager.getplugin("capturemanager")
     with capture.global_and_fixture_disabled():
@@ -287,10 +298,16 @@ def _short_install_root(source_root: Path, store: Path) -> Path:
 def _build_sources(source_root: Path) -> list[str]:
     """The files the Flexpart build uses, relative to the checkout: tracked and untracked, without
     git-ignored build output."""
-    files = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *_BUILD_INPUTS],
-        cwd=source_root, capture_output=True, check=True,
-    ).stdout.decode().split("\0")
+    files = (
+        subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *_BUILD_INPUTS],
+            cwd=source_root,
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .split("\0")
+    )
     return sorted(name for name in set(files) if name and (source_root / name).is_file())
 
 
