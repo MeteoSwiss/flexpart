@@ -69,7 +69,7 @@ def model_data() -> Path:
     path = Path(os.getenv("TEST_DATA", ""))
     if not os.getenv("TEST_DATA") or not path.is_dir() or not any(path.iterdir()):
         _missing(f"TEST_DATA must point to a non-empty directory of model data (got {os.getenv('TEST_DATA')!r}).")
-    # Absolute: a relative path (from the working directory) would break the symlink jobs_dir makes to it.
+    # Absolute, so it does not depend on the working directory the test runs from.
     return path.absolute()
 
 
@@ -164,10 +164,11 @@ def flexpart_install(pytestconfig) -> Path:
 
 
 @pytest.fixture(scope="session")
-def jobs_dir(model_data) -> Path:
-    """The jobs directory entrypoint.sh works in, with the model data linked in as jobs/data.
+def jobs_dir() -> Path:
+    """The jobs directory entrypoint.sh works in.
 
-    JOBS_DIR when set (the tester image sets it); otherwise a fresh test/jobs.
+    JOBS_DIR when set (the tester image sets it); otherwise a fresh test/jobs. The model data is not put
+    here: the run downloads it into jobs/data from the input manifest, as in production.
     """
     if os.getenv("JOBS_DIR"):
         path = Path(os.environ["JOBS_DIR"])
@@ -178,10 +179,11 @@ def jobs_dir(model_data) -> Path:
         path.mkdir()
         os.environ["JOBS_DIR"] = str(path)
 
+    # Earlier versions linked the model data in as jobs/data. The run downloads into jobs/data, which
+    # through such a link would write into the model data itself (read-only in CI), so drop it.
     data_link = path / "data"
     if data_link.is_symlink():
         data_link.unlink()
-    data_link.symlink_to(model_data)
     return path
 
 
