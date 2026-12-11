@@ -6,18 +6,6 @@ default:
           gitCalculateSemanticVersion:
       - getImageName:
           containerConstructImageName:
-      - getImageNamePublic:
-          - containerConstructImageName:
-              containerRegistries:
-                - docker-public-nexus.meteoswiss.ch
-              primaryRegistry:
-                docker-public-nexus.meteoswiss.ch
-      - getImageNameCSCS:
-          - containerConstructImageName:
-              containerRegistries:
-                - container-registry.meteoswiss.ch
-              primaryRegistry:
-                container-registry.meteoswiss.ch
       - artifacts:
           - containerBuildImage:
               imageName: ${var.containerImageName}-tester
@@ -51,26 +39,22 @@ default:
               removeLocalImage: false
               commands: ruff format --check utils || { echo "Format check failed. Run 'ruff format utils' to fix."; exit 1; }
   - test:
-      - unitPodman:
+      - data:
+          # Download this repo's folder of the CI MinIO bucket into ./ci_data.
+          # Needs AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY in the environment and the aws CLI on the PATH.
           - script: |
-              mkdir -p utils/test_reports
-              mkdir -p utils/test_data
-              podman run --rm \
-                  -e TEST_DATA=/scratch/test_data \
-                  -v $PWD/utils/flexpart_ifs_utils:/scratch/flexpart_ifs_utils \
-                  -v $PWD/utils/test:/scratch/test \
-                  -v $PWD/utils/test_data:/scratch/test_data \
-                  -v $PWD/utils/test_reports:/scratch/test_reports \
-                  ${var.containerImageName}-tester:${var.semanticVersion}
+              mkdir -p ci_data
+              aws s3 sync --no-progress --endpoint-url ${var.testDataEndpoint} \
+                  s3://${var.testDataBucket}/${var.testDataPrefix} ci_data
       - unit:
           - script: |
               mkdir -p test_reports
-              sarus pull ${var.containerImageName}-tester:${var.semanticVersion}
-              sarus run \
-                    -e TEST_DATA=/scratch/test_data \
-                    --mount=type=bind,source=$PWD/test_reports,destination=/scratch/test_reports \
-                    --mount=type=bind,source=/oprusers/trajond/flexpart-ifs/test_data,destination=/scratch/test_data \
-                    ${var.containerImageName}-tester:${var.semanticVersion}
+              chmod a+rwx test_reports
+              podman run --rm \
+                  -e TEST_DATA=/scratch/test_data \
+                  -v $PWD/ci_data/test_data:/scratch/test_data:ro \
+                  -v $PWD/test_reports:/scratch/test_reports \
+                  ${var.containerImageName}-tester:${var.semanticVersion}
       - lint:
           - script: mkdir -p test_reports
           - pythonContainerLint:
@@ -85,13 +69,6 @@ default:
                   ${var.containerImageName}-tester:${var.semanticVersion} \
                   sh -c "mypy -p flexpart_ifs_utils | grep error | tee /src/app-root/test_reports/mypy.log"
   - publish:
-      - testArtifacts:
-          - containerPublishImage:
-              imageToTag: ${var.containerImageName}-tester:${var.semanticVersion}
-              imageName: ${var.publicContainerImageName}-tester
-              imageTag: ${var.semanticVersion}
-              removeLocalImage: false
-              removeImageToTag: false
       - artifacts:
           - containerPublishImage:
               imageName: ${var.containerImageName}
@@ -105,13 +82,13 @@ default:
                 **Built images**
 
                 - `${var.containerImageName}:${var.semanticVersion}`
-                - `${var.publicContainerImageName}-tester:${var.semanticVersion}`
 
   - clean:
     - images:
         - cleanupImages:
             targets:
-              - image://${var.publicContainerImageName}-tester:${var.semanticVersion}
+              - image://${var.containerImageName}-tester:${var.semanticVersion}
+              - image://${var.containerImageName}:${var.semanticVersion}
               - label://ch.meteoswiss.project=${var.project}-${var.semanticVersion}
 
 variables:
@@ -120,8 +97,11 @@ variables:
   image: ${var.containerImageName}:${var.semanticVersion}
   solution: dispersionmodelling
   notifyOnNightlyFailure: p_dispersionmodelling@meteoswiss.ch
-  publicContainerImageName: docker-public-nexus.meteoswiss.ch/${var.solution}/${var.project}
   containerImageName: docker-intern-nexus.meteoswiss.ch/${var.solution}/${var.project}
+  # CI test data (MinIO DEVT), see test.data
+  testDataEndpoint: https://fabio-devt.meteoswiss.ch
+  testDataBucket: ch-meteoswiss-application-dispersionmodelling-ci-resources
+  testDataPrefix: flexpart
   semanticVersion: 0.0.0  # is overwritten in Jenkins
   containerRegistries: [
     'docker-intern-nexus.meteoswiss.ch',

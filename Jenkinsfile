@@ -17,13 +17,12 @@ class Globals {
     // set to false to disable the formatting quality gate
     static boolean formattingQualityGateEnabled = true
 
-    // sets the public docker container registry
-    static String publicContainerRegistry = 'docker-public-nexus.meteoswiss.ch'
+    // Jenkins username/password credential with the MinIO access key / secret key
+    // for the CI test data bucket (see testDataBucket in .mch-ci.yml)
+    static String testDataCredentialsId = 'dispersionmodelling-ci-minio'
 
     // Name of the container image
     static String containerImageName = ''
-    static String containerImageNamePublic = ''
-    static String containerImageNameCSCS = ''
 
     // Semantic version of the artifact
     static String semanticVersion = ''
@@ -42,8 +41,6 @@ pipeline {
         disableConcurrentBuilds()
         // Discard old builds
         buildDiscarder(logRotator(artifactDaysToKeepStr: '7', artifactNumToKeepStr: '1', daysToKeepStr: '45', numToKeepStr: '10'))
-        // Discard old stashes
-        preserveStashes(buildCount: 7)
         // Timeout the pipeline build after 1 hour
         timeout(time: 1, unit: 'HOURS')
         gitLabConnection('CollabGitLab')
@@ -60,11 +57,11 @@ pipeline {
                 updateGitlabCommitStatus name: 'Build', state: 'running'
 
                 script {
-                    echo '---- INSTALL MCHBUILD ----'
+                    echo '---- INSTALL MCHBUILD AND AWS CLI ----'
                     sh """
                     python -m venv .venv-mchbuild
                     PIP_INDEX_URL=https://hub.meteoswiss.ch/nexus/repository/python-all/simple \
-                      .venv-mchbuild/bin/pip install --upgrade "${Globals.mchbuildBranchPipPackage}"
+                      .venv-mchbuild/bin/pip install --upgrade "${Globals.mchbuildBranchPipPackage}" awscli
                     """
 
                     echo '---- INITIALIZE PARAMETERS ----'
@@ -90,14 +87,6 @@ pipeline {
 
                     Globals.containerImageName = sh(
                         script: 'mchbuild -g containerImageName build.getImageName',
-                        returnStdout: true
-                    )
-                    Globals.containerImageNamePublic = sh(
-                        script: 'mchbuild -g containerImageName build.getImageNamePublic',
-                        returnStdout: true
-                    )
-                    Globals.containerImageNameCSCS = sh(
-                        script: 'mchbuild -g containerImageName build.getImageNameCSCS',
                         returnStdout: true
                     )
                     echo "Using semantic version: ${Globals.semanticVersion}"
@@ -142,68 +131,23 @@ pipeline {
             }
         }
 
-        stage('Publish Test Artifacts') {
-            environment {
-                REGISTRY_AUTH_FILE = "$workspace/.containers/auth.json"
-            }
-            steps {
-                echo "---- PUBLISHING TEST CONTAINER IMAGES ----"
-                withCredentials([usernamePassword(credentialsId: 'openshift-nexus',
-                                                  passwordVariable: 'NXPASS',
-                                                  usernameVariable: 'NXUSER')]) {
-                    sh """
-                        mchbuild -s semanticVersion=${Globals.semanticVersion} \
-                            -s containerImageName=${Globals.containerImageName} \
-                            -s publicContainerImageName=${Globals.containerImageNamePublic} \
-                            -s primaryRegistry=${Globals.publicContainerRegistry} \
-                            publish.testArtifacts
-                    """
-                }
-            }
-        }
-
         stage('Test') {
-            agent { label 'balfrin' }
-            options {
-                // GIT Jenkins plugin has configured the MCH Web proxy, which is not accessible from CSCS.
-                // Therefore, we need to clone the git repository manually
-                skipDefaultCheckout()
-            }
             environment {
-                PATH="$SCRATCH/mch_jenkins_node/tools/uv:$workspace/.venv-mchbuild/bin:$PATH"
+                // The test data bucket is on the internal MinIO, so it must bypass the web proxy
+                NO_PROXY = '.meteoswiss.ch,localhost'
             }
-
             steps {
-                cleanWs()
-                script {
-                    echo '---- INSTALL MCHBUILD ----'
-                    sh """
-                    python3.12 -m venv .venv-mchbuild
-                    PIP_INDEX_URL=https://service.meteoswiss.ch/nexus/repository/python-all/simple \
-                      .venv-mchbuild/bin/pip install --upgrade "${Globals.mchbuildPipPackage}"
-                    """
-
-                    echo("---- CLONNING GIT REPO ----")
-                    // Jenkins sets PR numbers as branch names if PR is tested
-                    // but we always need branch name for git fetch
-                    def always_branch = env.CHANGE_ID ? env.CHANGE_BRANCH : env.BRANCH_NAME
-                    withCredentials([gitUsernamePassword(credentialsId: 'github app credential for the meteoswiss github organization')]){
-                        sh """
-                        git init
-                        git fetch --no-tags --force --progress -- https://github.com/MeteoSwiss/flexpart.git ${always_branch}
-                        git checkout -f $GIT_COMMIT
-                        """
-                    }
-
-                    echo("---- RUNNING UNIT TESTS & COLLECTING COVERAGE ----")
-                    sh """
-                        mchbuild -s semanticVersion=${Globals.semanticVersion} \
-                            -s containerImageName=${Globals.containerImageNameCSCS} \
-                            test.unit
-                    """
-
-                    stash includes: 'test_reports/**', name: 'test_reports'
+                echo '---- DOWNLOADING TEST DATA ----'
+                withCredentials([usernamePassword(credentialsId: Globals.testDataCredentialsId,
+                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh 'mchbuild test.data'
                 }
+
+                echo '---- RUNNING UNIT TESTS & COLLECTING COVERAGE ----'
+                sh """
+                    mchbuild -s semanticVersion=${Globals.semanticVersion} -s containerImageName=${Globals.containerImageName} test.unit
+                """
             }
             post {
                 always {
@@ -224,9 +168,6 @@ pipeline {
                         error "Too many mypy issues, exiting now..."
                     }
                 }
-
-                // Get the tests_reports from the remote execution in balfrin
-                unstash 'test_reports'
 
                 echo("---- SONARQUBE ANALYSIS ----")
                 withSonarQubeEnv("Sonarqube-PROD") {
@@ -281,7 +222,6 @@ pipeline {
                         sh """
                             mchbuild -s semanticVersion=${Globals.semanticVersion} \
                                 -s containerImageName=${Globals.containerImageName} \
-                                -s publicContainerImageName=${Globals.containerImageNamePublic} \
                                 notify.mergeRequest
                         """
                     }

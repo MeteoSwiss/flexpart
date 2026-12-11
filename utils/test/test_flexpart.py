@@ -1,4 +1,5 @@
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,12 @@ import pytest
 from moto.server import ThreadedMotoServer
 
 from flexpart_ifs_utils import CONFIG
+from flexpart_ifs_utils.manifest import INPUT_MANIFEST_URI_VAR
+
+# Bucket on the moto server holding the model data and the input manifest, standing in for the
+# leadtime-aggregator's input bucket. Manifest entries carry their own bucket, so it is not in CONFIG.
+INPUT_BUCKET = "test-input"
+INPUT_MANIFEST_KEY = "manifests/input-manifest.json"
 
 
 @pytest.fixture(autouse=True)
@@ -79,8 +86,21 @@ release_end_offset_h: 5
 """
 
 
+def _put_input_manifest(s3_client, model_data: Path) -> str:
+    """Upload the model data and an input manifest listing it for member -1, as the leadtime-aggregator
+    does, and return the manifest's URI. The container downloads its input only through this manifest."""
+    s3_client.create_bucket(Bucket=INPUT_BUCKET)
+    entries = []
+    for path in sorted(p for p in model_data.iterdir() if p.is_file()):
+        key = f"model-data/{path.name}"
+        s3_client.upload_file(str(path), INPUT_BUCKET, key)
+        entries.append({"bucket": INPUT_BUCKET, "key": key, "local_name": path.name})
+    s3_client.put_object(Bucket=INPUT_BUCKET, Key=INPUT_MANIFEST_KEY, Body=json.dumps({"-1": entries}).encode())
+    return f"s3://{INPUT_BUCKET}/{INPUT_MANIFEST_KEY}"
+
+
 @pytest.mark.slow
-def test_flexpart_run(aws_server_session, mock_environment, flexpart_install, jobs_dir):
+def test_flexpart_run(aws_server_session, mock_environment, flexpart_install, jobs_dir, model_data, monkeypatch):
 
     s3_client = boto3.Session().client("s3")
     s3_client.create_bucket(Bucket=CONFIG.main.aws.s3.output.name)
@@ -90,6 +110,7 @@ def test_flexpart_run(aws_server_session, mock_environment, flexpart_install, jo
         Key=f"{CONFIG.main.runtime_config.site_config_key_prefix}Testerhausen.yaml",
         Body=TESTERHAUSEN_SITE_CONFIG.encode("utf-8"),
     )
+    monkeypatch.setenv(INPUT_MANIFEST_URI_VAR, _put_input_manifest(s3_client, model_data))
 
     # The entrypoint calls `python`: make that the interpreter running the tests, venv activated or not.
     env = {**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"}
